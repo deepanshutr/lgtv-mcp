@@ -72,13 +72,22 @@ func (c *Client) VolumeDelta(ctx context.Context, delta int) error {
 func (c *Client) Mute(ctx context.Context, on bool) error {
 	return c.do(ctx, "POST", "/mute", map[string]any{"on": on}, nil)
 }
+// PostKey is a single remote-control key press scheduled after a launch.
+// Mirrors the daemon's PostKey schema.
+type PostKey struct {
+	Name    string `json:"name"`
+	AfterMS int    `json:"after_ms,omitempty"`
+}
+
 // LaunchAppOpts are optional deep-link extras for /app/launch.
-// At most one of ContentID or Params should be set; both are passed
-// through to the daemon, which forwards to aiowebostv's
-// launch_app_with_content_id / launch_app_with_params helpers.
+// All fields are optional; any combination is passed through verbatim
+// to the daemon, which forwards to aiowebostv's helpers and schedules
+// any PostKeys after PostLaunchDelayMS.
 type LaunchAppOpts struct {
-	ContentID string         // app-specific deep-link key (e.g. YouTube video ID)
-	Params    map[string]any // arbitrary params payload (e.g. {"contentTarget": "..."})
+	ContentID         string         // app-specific deep-link key (e.g. YouTube video ID)
+	Params            map[string]any // arbitrary params payload (e.g. {"contentTarget": "..."})
+	PostLaunchDelayMS int            // wait this many ms after launch before sending PostKeys
+	PostKeys          []PostKey      // remote keys to press after the launch (e.g. ENTER to dismiss a profile screen)
 }
 
 func (c *Client) LaunchApp(ctx context.Context, id string, opts *LaunchAppOpts) error {
@@ -90,8 +99,39 @@ func (c *Client) LaunchApp(ctx context.Context, id string, opts *LaunchAppOpts) 
 		if opts.Params != nil {
 			body["params"] = opts.Params
 		}
+		if opts.PostLaunchDelayMS > 0 {
+			body["post_launch_delay_ms"] = opts.PostLaunchDelayMS
+		}
+		if len(opts.PostKeys) > 0 {
+			body["post_keys"] = opts.PostKeys
+		}
 	}
 	return c.do(ctx, "POST", "/app/launch", body, nil)
+}
+
+// CloseApp closes a running app on the TV. If id is empty the daemon attempts
+// to close the foreground app; the TV returns "403 access denied" when there
+// is no closable foreground (e.g. already on the home dashboard or on an HDMI
+// input), and that error is surfaced verbatim.
+func (c *Client) CloseApp(ctx context.Context, id string) error {
+	return c.do(ctx, "POST", "/app/close", map[string]any{"id": id}, nil)
+}
+
+// SoundOutput switches the TV's active audio sink. Valid values per the
+// daemon include tv_speaker, external_arc, external_optical, bt_soundbar,
+// headphone, tv_external_speaker; the daemon passes the string straight
+// through so any value WebOS accepts will work.
+func (c *Client) SoundOutput(ctx context.Context, output string) error {
+	return c.do(ctx, "POST", "/sound_output", map[string]any{"output": output}, nil)
+}
+
+// Playback reports current foreground media, audio state, and current app id.
+// On CX-era firmware media_foreground may come back as an error object
+// ({"error": "404 no such service or method", ...}) while the overall HTTP
+// response stays 200 — the caller should surface it as-is.
+func (c *Client) Playback(ctx context.Context) (map[string]any, error) {
+	var out map[string]any
+	return out, c.do(ctx, "GET", "/playback", nil, &out)
 }
 func (c *Client) PressKey(ctx context.Context, name string) error {
 	return c.do(ctx, "POST", "/key", map[string]any{"name": name}, nil)

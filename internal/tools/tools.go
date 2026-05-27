@@ -88,28 +88,113 @@ func Register(s *server.MCPServer, client *core.Client) {
 	}))
 
 	s.AddTool(mcp.NewTool("tv_launch_app",
-		mcp.WithDescription("Launch an app on the TV by app ID. Use tv_state to see available app IDs. Optionally deep-link into a specific piece of content via `content_id` (e.g. a YouTube video ID like 'dQw4w9WgXcQ') or `content_target` (a deep-link URL such as 'https://www.youtube.com/tv?v=...' for the YouTube app, or any URL for the 'com.webos.app.browser' app)."),
+		mcp.WithDescription("Launch an app on the TV by app ID. Use tv_state to see available app IDs. Optionally deep-link into a specific piece of content via `content_id` (e.g. a YouTube video ID like 'dQw4w9WgXcQ') or `content_target` (a deep-link URL such as 'https://www.youtube.com/tv?v=...' for the YouTube app, or any URL for the 'com.webos.app.browser' app). Pass `params` for arbitrary launch params the target app understands; `post_launch_delay_ms` + `post_keys` to chain remote-key presses after the launch lands (e.g. press ENTER to dismiss a profile picker)."),
 		mcp.WithString("id", mcp.Required(), mcp.Description("App ID, e.g. 'netflix' or 'youtube.leanback.v4'")),
 		mcp.WithString("content_id", mcp.Description("Optional deep-link content key for the target app (YouTube: video ID; Netflix: title ID)")),
-		mcp.WithString("content_target", mcp.Description("Optional deep-link URL. Sent as params.contentTarget — used by YouTube and the LG browser")),
+		mcp.WithString("content_target", mcp.Description("Optional deep-link URL. Sent as params.contentTarget — used by YouTube and the LG browser. Ignored if `params` is also provided")),
+		mcp.WithObject("params", mcp.Description("Optional arbitrary launch params object, passed through verbatim to the daemon (e.g. {\"contentTarget\":\"https://...\"}). Overrides content_target when both are set.")),
+		mcp.WithNumber("post_launch_delay_ms", mcp.Description("Optional ms to wait after the launch call before sending post_keys. Use for apps that need time to render a profile/welcome screen. Max 30000.")),
+		mcp.WithArray("post_keys",
+			mcp.Description("Optional list of remote-control key presses to send after the launch. Each item is {name: string, after_ms?: int} where name is a key like ENTER/UP/DOWN/HOME and after_ms is an additional delay before that key (in addition to post_launch_delay_ms before the first one)."),
+			mcp.Items(map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":     map[string]any{"type": "string"},
+					"after_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 30000},
+				},
+				"required":             []string{"name"},
+				"additionalProperties": false,
+			}),
+		),
 	), wrap(func(ctx context.Context, req mcp.CallToolRequest) (string, error) {
 		id, err := req.RequireString("id")
 		if err != nil {
 			return "", err
 		}
 		opts := &core.LaunchAppOpts{
-			ContentID: req.GetString("content_id", ""),
+			ContentID:         req.GetString("content_id", ""),
+			PostLaunchDelayMS: req.GetInt("post_launch_delay_ms", 0),
 		}
-		if target := req.GetString("content_target", ""); target != "" {
-			opts.Params = map[string]any{"contentTarget": target}
+		if p := req.GetArguments()["params"]; p != nil {
+			if m, ok := p.(map[string]any); ok && len(m) > 0 {
+				opts.Params = m
+			}
 		}
-		if opts.ContentID == "" && opts.Params == nil {
+		if opts.Params == nil {
+			if target := req.GetString("content_target", ""); target != "" {
+				opts.Params = map[string]any{"contentTarget": target}
+			}
+		}
+		if raw := req.GetArguments()["post_keys"]; raw != nil {
+			if list, ok := raw.([]any); ok {
+				for _, item := range list {
+					m, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					name, _ := m["name"].(string)
+					if name == "" {
+						continue
+					}
+					pk := core.PostKey{Name: name}
+					switch v := m["after_ms"].(type) {
+					case float64:
+						pk.AfterMS = int(v)
+					case int:
+						pk.AfterMS = v
+					case int64:
+						pk.AfterMS = int(v)
+					}
+					opts.PostKeys = append(opts.PostKeys, pk)
+				}
+			}
+		}
+		if opts.ContentID == "" && opts.Params == nil && opts.PostLaunchDelayMS == 0 && len(opts.PostKeys) == 0 {
 			opts = nil
 		}
 		if err := client.LaunchApp(ctx, id, opts); err != nil {
 			return "", err
 		}
 		return "Launched " + id + ".", nil
+	}))
+
+	s.AddTool(mcp.NewTool("tv_app_close",
+		mcp.WithDescription("Close a running app on the TV. Pass the app's id (e.g. 'netflix') to close that specific app; pass an empty string (or omit `id`) to close whatever app is currently in the foreground. Returns a 'detail: 403 access denied' error from the TV when there is no app to close — e.g. the TV is already on its home dashboard or on an HDMI input. That is the expected idle-state response, not a daemon bug."),
+		mcp.WithString("id", mcp.Description("App ID to close (e.g. 'netflix'). Omit or pass an empty string to close the foreground app.")),
+	), wrap(func(ctx context.Context, req mcp.CallToolRequest) (string, error) {
+		id := req.GetString("id", "")
+		if err := client.CloseApp(ctx, id); err != nil {
+			return "", err
+		}
+		if id == "" {
+			return "Closed foreground app.", nil
+		}
+		return "Closed " + id + ".", nil
+	}))
+
+	s.AddTool(mcp.NewTool("tv_sound_output",
+		mcp.WithDescription("Switch the TV's active audio output. Valid values: 'tv_speaker' (built-in speakers), 'external_arc' (HDMI-ARC receiver/soundbar), 'external_optical' (S/PDIF), 'bt_soundbar' (paired Bluetooth audio), 'headphone' (3.5mm), 'tv_external_speaker' (Optical+TV simultaneous), and on some firmwares 'lineout', 'tv_speaker_headphone', 'tv_external_arc'. Gotcha: switching TO 'external_arc' resets the TV's volume to ~15, so re-set volume afterwards if needed."),
+		mcp.WithString("output", mcp.Required(), mcp.Description("Target sound output (e.g. 'tv_speaker', 'external_arc', 'bt_soundbar').")),
+	), wrap(func(ctx context.Context, req mcp.CallToolRequest) (string, error) {
+		output, err := req.RequireString("output")
+		if err != nil {
+			return "", err
+		}
+		if err := client.SoundOutput(ctx, output); err != nil {
+			return "", err
+		}
+		return "Sound output set to " + output + ".", nil
+	}))
+
+	s.AddTool(mcp.NewTool("tv_playback",
+		mcp.WithDescription("Report current playback state: media_foreground (foreground media item, if any), audio_status (volume/mute/sound-output snapshot), and current_app_id. On CX-era WebOS firmware the 'media_foreground' field may come back as an error object like {\"error\":\"404 no such service or method\", ...} while the rest of the response is valid — surface and interpret it as 'no media foreground available on this firmware', not a tool failure."),
+	), wrap(func(ctx context.Context, _ mcp.CallToolRequest) (string, error) {
+		out, err := client.Playback(ctx)
+		if err != nil {
+			return "", err
+		}
+		b, _ := json.MarshalIndent(out, "", "  ")
+		return string(b), nil
 	}))
 
 	s.AddTool(mcp.NewTool("tv_press_key",

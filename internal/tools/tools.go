@@ -211,6 +211,34 @@ func Register(s *server.MCPServer, client *core.Client) {
 		return "Pressed " + name + ".", nil
 	}))
 
+	s.AddTool(mcp.NewTool("tv_pointer_move",
+		mcp.WithDescription("Move the on-screen pointer (Magic Remote cursor) by a relative offset. Use to navigate apps that respond to pointer input rather than D-pad keys. The pointer only renders inside apps that opt-in; if no cursor appears, fall back to tv_press_key."),
+		mcp.WithNumber("dx", mcp.Required(), mcp.Description("Horizontal offset in pixels (positive = right, negative = left)")),
+		mcp.WithNumber("dy", mcp.Required(), mcp.Description("Vertical offset in pixels (positive = down, negative = up)")),
+	), wrap(func(ctx context.Context, req mcp.CallToolRequest) (string, error) {
+		dx, err := req.RequireInt("dx")
+		if err != nil {
+			return "", err
+		}
+		dy, err := req.RequireInt("dy")
+		if err != nil {
+			return "", err
+		}
+		if err := client.PointerMove(ctx, dx, dy); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Pointer moved by (%d, %d).", dx, dy), nil
+	}))
+
+	s.AddTool(mcp.NewTool("tv_pointer_click",
+		mcp.WithDescription("Click at the current on-screen pointer position. Pair with tv_pointer_move to drive cursor-based UIs."),
+	), wrap(func(ctx context.Context, _ mcp.CallToolRequest) (string, error) {
+		if err := client.PointerClick(ctx); err != nil {
+			return "", err
+		}
+		return "Clicked.", nil
+	}))
+
 	s.AddTool(mcp.NewTool("tv_youtube_play",
 		mcp.WithDescription("Play a specific YouTube video on the TV using the paired Lounge protocol. Reliable for deep-linking on LG WebOS (especially CX-era firmware where the standard launch surface ignores video IDs). Requires one-time pairing via tv_youtube_pair first; if not paired, returns an error with instructions. Fully autonomous — no profile-picker dance, no key presses needed."),
 		mcp.WithString("video_id", mcp.Required(), mcp.Description("11-character YouTube video ID (the 'v=' query param from a YouTube URL, e.g. 'jNQXAC9IVRw' for 'Me at the zoo')")),

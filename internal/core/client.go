@@ -137,6 +137,14 @@ func (c *Client) PressKey(ctx context.Context, name string) error {
 	return c.do(ctx, "POST", "/key", map[string]any{"name": name}, nil)
 }
 
+func (c *Client) PointerMove(ctx context.Context, dx, dy int) error {
+	return c.do(ctx, "POST", "/pointer/move", map[string]any{"dx": dx, "dy": dy}, nil)
+}
+
+func (c *Client) PointerClick(ctx context.Context) error {
+	return c.do(ctx, "POST", "/pointer/click", nil, nil)
+}
+
 // YoutubePair exchanges a 12-digit TV pairing code (from YouTube on TV →
 // Settings → Link with TV code) for a permanent paired Lounge session.
 // One-time setup; the daemon persists credentials at
